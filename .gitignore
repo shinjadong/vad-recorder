@@ -1,0 +1,6 @@
+recordings/
+models/*.onnx
+logs/
+__pycache__/
+*.pyc
+.env

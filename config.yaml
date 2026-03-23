@@ -1,0 +1,28 @@
+# VAD Recorder 설정
+
+vad:
+  model_path: "models/silero_vad.onnx"
+  threshold: 0.5             # 음성 판정 민감도 (0.0~1.0)
+  min_speech_duration_ms: 250  # 최소 음성 길이
+  min_silence_duration_ms: 2000  # 무음 N ms 후 녹음 중지
+  speech_pad_duration_ms: 400   # 음성 앞뒤 패딩
+  sampling_rate: 16000
+  window_size_samples: 512
+
+recorder:
+  format: "wav"              # wav | ogg
+  channels: 1                # mono
+  output_dir: "recordings/"
+  max_file_size_mb: 50       # 파일 크기 제한
+
+sync:
+  enabled: true
+  method: "rsync"            # rsync | scp | taildrop
+  target_host: "100.110.183.47"  # Predator laptop (Tailscale IP)
+  target_path: "/home/tlswkehd/consciousness-bridge/inbox/"
+  interval_seconds: 300      # 5분마다 동기화
+  delete_after_sync: true    # 전송 후 로컬 삭제
+
+logging:
+  level: "INFO"
+  file: "logs/vad-recorder.log"

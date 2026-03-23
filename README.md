@@ -14,6 +14,76 @@ Consciousness Bridge 파이프라인의 입력 레이어:
   → consciousness-bridge → Supabase daily_log
 ```
 
+## 현재 상태 (2026-03-23)
+
+### 완료
+- [x] Silero VAD v5 ONNX 래퍼 (`src/vad.py`) — 모델 로드 + 추론 검증 완료
+- [x] 상태머신 기반 레코더 (`src/recorder.py`) — IDLE↔RECORDING, WAV 저장 검증
+- [x] 파일 동기화 (`src/sync.py`) — rsync/scp/taildrop 지원
+- [x] 메인 루프 (`src/main.py`) — sounddevice / termux-mic 자동 전환
+- [x] Silero VAD ONNX 모델 다운로드 (models/silero_vad.onnx, 2.3MB)
+- [x] config.yaml 파라미터 로딩
+
+### 미해결: 오디오 캡처
+- [x] proot(Ubuntu) 환경에서 Python + ONNX Runtime 설치 완료
+- [ ] **마이크 캡처 미연결** — 아래 "오디오 캡처 이슈" 참조
+
+## 오디오 캡처 이슈 (proot 환경)
+
+### 문제
+proot-distro(Ubuntu 22.04) 내에서 Android 하드웨어 마이크에 직접 접근 불가:
+- **ALSA 직접 접근**: `hw:0,14` 등 캡처 디바이스가 보이지만, Android AudioFlinger가 exclusive lock → `set_params` 실패
+- **PulseAudio**: `module-alsa-source` 로드 실패 (같은 이유)
+- **sounddevice**: PortAudio → ALSA → 같은 제약
+- `/dev/snd/pcmC0D14c` raw read → "File descriptor in bad state"
+
+### 탐색한 ALSA 디바이스 (MediaTek mt6989-mt6681)
+| 디바이스 | 채널 | 용도 추정 |
+|---------|------|----------|
+| hw:0,13 (Capture_1) | 16 in | 마이크 어레이 |
+| hw:0,14 (Capture_2) | 2 in | 내장 마이크 (주 후보) |
+| hw:0,15~20 (Capture_3~8) | 2 in each | 보조 마이크 |
+
+지원 포맷: S16_LE / S24_LE / S32_LE, 8000~192000Hz, 1~2ch
+
+### 해결 방향: ADB + Windows에서 세팅
+
+Windows PC에서 ADB를 통해 태블릿의 Termux **네이티브 레이어**(proot 아님)에서 오디오 캡처를 설정해야 함.
+
+#### 방법 1: Termux 네이티브에서 전체 실행
+```bash
+# Windows → ADB shell → Termux
+adb shell run-as com.termux bash
+
+# Termux 네이티브에서 Python + 의존성 설치
+pkg install python termux-api
+pip install numpy onnxruntime sounddevice pyyaml
+
+# termux-microphone-record로 Android AudioRecord API 사용
+termux-microphone-record --help
+```
+
+#### 방법 2: 2-Layer (캡처: Termux native, VAD: proot)
+```bash
+# Layer 1: Termux native — 오디오 캡처 → /sdcard/ 에 WAV 청크 저장
+# Layer 2: proot — /sdcard/ 에서 읽어서 VAD 처리
+
+# 공유 경로 (양쪽 접근 가능 확인됨):
+# /sdcard/vad-recorder/audio-pipe/
+```
+
+#### 방법 3: Termux native + PulseAudio 브릿지
+```bash
+# Termux 네이티브에서 PulseAudio 실행 (Android 오디오 접근 가능)
+pkg install pulseaudio
+pulseaudio --start
+
+# proot에서 Termux PulseAudio에 연결
+export PULSE_SERVER=unix:/data/data/com.termux/files/usr/tmp/pulse-server
+```
+
+**권장: 방법 1** — Termux 네이티브에서 전부 실행이 가장 간단.
+
 ## 아키텍처
 
 ```
@@ -60,81 +130,87 @@ Consciousness Bridge 파이프라인의 입력 레이어:
 | `sampling_rate` | 16000 | 샘플링 레이트 (8000 또는 16000) |
 | `window_size_samples` | 512 | VAD 처리 단위 (16kHz 기준 512) |
 
-## 설계 결정: Python vs 저레벨 언어
+## 상태 머신 (recorder.py)
 
-### 고려사항
-- **Python + ONNX Runtime**: Termux에서 바로 실행, 프로토타이핑 빠름, Silero 공식 지원
-- **Rust/C**: 배터리/CPU 효율 최적, 하지만 Termux 크로스컴파일 복잡
-- **결론**: Python(ONNX)으로 MVP → 배터리/성능 이슈 발생 시 핵심 루프만 Rust로 교체
-
-### Termux 환경 제약
-- Android NDK 기반 빌드 환경
-- PyAudio/PortAudio 대신 `termux-microphone-record` 또는 `sounddevice` 사용 가능
-- ONNX Runtime은 Termux에서 pip 설치 가능 (ARM64)
-
-## Termux 세팅 가이드
-
-```bash
-# 1. 기본 패키지
-pkg update && pkg upgrade -y
-pkg install python python-pip git openssh termux-api
-
-# 2. Termux:API 앱 설치 (F-Droid/GitHub)
-# → 마이크 접근, 배터리 최적화 해제 등
-
-# 3. Python 의존성
-pip install numpy onnxruntime sounddevice
-
-# 4. Silero VAD 모델 다운로드
-# (구현 시 자동 다운로드 또는 번들)
-
-# 5. 마이크 권한
-termux-microphone-record --help  # 권한 팝업 승인
-
-# 6. 배터리 최적화 해제 (필수)
-# Android 설정 → 앱 → Termux → 배터리 → 제한 없음
-
-# 7. Wake Lock (화면 꺼져도 실행 유지)
-termux-wake-lock
+```
+         speech >= min_speech_duration
+  IDLE ─────────────────────────────────▶ RECORDING
+   ▲                                        │
+   │    silence >= min_silence_duration      │
+   └────────────────────────────────────────┘
+                  (save WAV)
 ```
 
-## 디렉토리 구조 (예정)
+- **히스테리시스 설계**: 짧은 잡음에 트리거되지 않고, 말 사이 쉼에 끊기지 않음
+- **패딩**: speech_pad_duration_ms로 앞뒤 음성 보존 (첫/마지막 음절 잘림 방지)
+- **링버퍼**: IDLE 상태에서 pre-buffer 유지 → 녹음 시작 시 앞부분 포함
+
+## 디렉토리 구조
 
 ```
 vad-recorder/
 ├── README.md
 ├── config.yaml          # VAD 파라미터 + 전송 설정
+├── requirements.txt     # Python 의존성
 ├── src/
-│   ├── vad.py           # Silero VAD 래퍼
-│   ├── recorder.py      # 마이크 입력 + WAV 저장
-│   ├── sync.py          # 파일 전송 (rsync/scp)
-│   └── main.py          # 메인 루프
-├── models/              # Silero ONNX 모델
-└── recordings/          # 녹음 파일 (gitignore)
+│   ├── __init__.py
+│   ├── vad.py           # Silero VAD v5 ONNX 래퍼
+│   ├── recorder.py      # 상태머신 기반 마이크 녹음
+│   ├── sync.py          # 파일 전송 (rsync/scp/taildrop)
+│   └── main.py          # 메인 루프 (오디오 백엔드 자동 선택)
+├── models/
+│   └── silero_vad.onnx  # Silero VAD v5 (2.3MB, .gitignore)
+└── recordings/          # 녹음 파일 (.gitignore)
 ```
 
 ## 실행
 
 ```bash
-# 기본 실행
-python src/main.py
+# 의존성 설치
+pip install -r requirements.txt
+
+# Silero VAD 모델 다운로드 (없으면)
+curl -L -o models/silero_vad.onnx \
+  https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx
+
+# 실행
+python -m src.main
 
 # 백그라운드 (Termux)
-nohup python src/main.py &
-# 또는
-termux-wake-lock && python src/main.py
+termux-wake-lock && nohup python -m src.main &
 ```
 
-## TODO
+## ADB 세팅 가이드 (Windows → 태블릿)
 
-- [ ] Silero VAD ONNX 래퍼 구현
-- [ ] Termux 마이크 입력 스트림 구현
-- [ ] VAD 기반 녹음 시작/중지 로직
-- [ ] config.yaml 기반 파라미터 로딩
-- [ ] 파일 자동 전송 (Tailscale + rsync)
-- [ ] systemd (termux-services) 등록으로 부팅 시 자동 시작
-- [ ] 배터리 사용량 프로파일링
-- [ ] Python 성능 부족 시 핵심 루프 Rust 포팅 검토
+```bash
+# 1. ADB 연결
+adb devices
+
+# 2. Termux 셸 진입
+adb shell run-as com.termux bash -l
+
+# 3. 패키지 설치
+pkg install python termux-api git rsync
+pip install numpy onnxruntime sounddevice pyyaml
+
+# 4. 프로젝트 클론
+cd ~ && git clone https://github.com/shinjadong/vad-recorder.git
+cd vad-recorder
+
+# 5. 모델 다운로드
+curl -L -o models/silero_vad.onnx \
+  https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx
+
+# 6. 마이크 권한 (최초 1회)
+termux-microphone-record --help
+
+# 7. 배터리 최적화 해제
+# Android 설정 → 앱 → Termux → 배터리 → 제한 없음
+
+# 8. 실행
+termux-wake-lock
+python -m src.main
+```
 
 ## 관련 프로젝트
 
